@@ -1,6 +1,6 @@
 // Fictional conference day. All times refer to the same venue date.
 const exampleDay = {
-  version: 1,
+  version: 2,
   date: '2027-03-18',
   start: '09:00',
   end: '17:00',
@@ -13,6 +13,8 @@ const exampleDay = {
   meetings: [
     {
       title: '开幕与主旨演讲',
+      fixed: { room: '云帆厅', start: '09:00' },
+      teardown: 15,
       size: 76,
       earliest: '09:00',
       latest: '10:30',
@@ -31,6 +33,8 @@ const exampleDay = {
     },
     {
       title: '年度案例发布',
+      setup: 30,
+      teardown: 15,
       size: 72,
       earliest: '13:30',
       latest: '16:00',
@@ -49,6 +53,8 @@ const exampleDay = {
     },
     {
       title: '导览设计工作坊',
+      setup: 15,
+      teardown: 15,
       size: 32,
       earliest: '09:30',
       latest: '12:00',
@@ -94,6 +100,7 @@ const exampleDay = {
     },
     {
       title: '技术复盘',
+      setup: 15,
       size: 15,
       earliest: '15:30',
       latest: '17:00',

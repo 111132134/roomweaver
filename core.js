@@ -65,8 +65,8 @@
       );
       return n;
     }
+    const valid = (s) => typeof s === 'string' && /^([01]\d|2[0-3]):(00|15|30|45)$/.test(s);
     function times(a, b, path) {
-      const valid = (s) => typeof s === 'string' && /^([01]\d|2[0-3]):(00|15|30|45)$/.test(s);
       requireValue(
         valid(a) && valid(b) && a < b,
         path,
@@ -75,8 +75,8 @@
       );
     }
     object(data, 'JSON', ['version', 'date', 'start', 'end', 'rooms', 'meetings']);
-    const { date, start, end } = data;
-    requireValue(data.version === 1, 'version', '仅支持版本 1', 'Expected version 1');
+    const { version, date, start, end } = data;
+    requireValue(version === 1 || version === 2, 'version', '仅支持版本 1 和 2', 'Expected version 1 or 2');
     requireValue(
       typeof date === 'string' &&
         /^[1-9]\d{3}-\d\d-\d\d$/.test(date) &&
@@ -98,7 +98,30 @@
     });
     const meetings = array(data.meetings, 'meetings', 24).map((m, i) => {
       const p = t('会议 ', 'Meeting ') + (i + 1);
-      object(m, p, ['title', 'size', 'earliest', 'latest', 'duration', 'equipment', 'people']);
+      const fields = ['title', 'size', 'earliest', 'latest', 'duration', 'equipment', 'people'];
+      if (version === 2) fields.push('setup', 'teardown', 'fixed');
+      object(m, p, fields);
+      const extra = {};
+      if (version === 2) {
+        for (const name of ['setup', 'teardown']) {
+          const n = m[name] === undefined ? 0 : m[name];
+          requireValue(
+            Number.isInteger(n) && n >= 0 && n <= 1425 && n % STEP === 0,
+            p + '.' + name,
+            '布置和撤场时间须为 0 至 1425 分钟，按 15 分钟递增',
+            'Use 0 to 1425 minutes in 15-minute increments'
+          );
+          extra[name] = n;
+        }
+        if (m.fixed !== undefined && m.fixed !== null) {
+          object(m.fixed, p + '.fixed', ['room', 'start']);
+          const name = label(m.fixed.room, p + '.fixed.room', 60);
+          const room = rooms.find((r) => key(r.name) === key(name));
+          requireValue(room, p, '固定的会议室不存在', 'Fixed room does not exist');
+          requireValue(valid(m.fixed.start), p, '固定开场须按 15 分钟对齐', 'Use a 15-minute boundary for the fixed start');
+          extra.fixed = { room: room.name, start: m.fixed.start };
+        }
+      }
       const { earliest, latest, duration } = m;
       times(earliest, latest, p);
       requireValue(
@@ -115,13 +138,24 @@
         duration,
         equipment: tags(m.equipment, p + '.equipment'),
         people: tags(m.people, p + '.people'),
+        ...extra,
       };
     });
-    return { version: 1, date, start, end, rooms, meetings };
+    return { version, date, start, end, rooms, meetings };
+  }
+
+  function openScene(input, lang) {
+    const scene = validate(input, lang);
+    if (scene.version === 2) return scene;
+    return {
+      ...scene,
+      version: 2,
+      meetings: scene.meetings.map((m) => ({ ...m, setup: 0, teardown: 0 })),
+    };
   }
 
   function schedule(input, lang) {
-    const { rooms, meetings, start, end } = validate(input, lang);
+    const { rooms, meetings, start, end } = openScene(input, lang);
     const open = minutes(start),
       close = minutes(end);
     const shared = meetings.map((m) =>
@@ -132,9 +166,11 @@
     );
     const gear = rooms.map((r) => new Set(r.equipment.map(key)));
     const plans = meetings.map((m, index) => {
+      const fixed = m.fixed;
+      const fixedRoom = fixed && rooms.find((r) => r.name === fixed.room);
       const eligible = rooms
         .map((r, room) => ({ room, missing: m.equipment.filter((x) => !gear[room].has(key(x))) }))
-        .filter((x) => rooms[x.room].capacity >= m.size)
+        .filter((x) => (!fixed || rooms[x.room] === fixedRoom) && rooms[x.room].capacity >= m.size)
         .sort(
           (a, b) =>
             a.missing.length - b.missing.length ||
@@ -146,29 +182,44 @@
         return {
           index,
           options,
-          issue: { kind: 'capacity', max: Math.max(0, ...rooms.map((r) => r.capacity)) },
+          issue: { kind: 'capacity', max: fixedRoom ? fixedRoom.capacity : Math.max(0, ...rooms.map((r) => r.capacity)) },
         };
       if (eligible[0].missing.length) return { index, options, issue: { kind: 'equipment', ...eligible[0] } };
       const fit = eligible.filter((x) => !x.missing.length);
-      const first = Math.max(open, minutes(m.earliest)),
-        last = Math.min(close, minutes(m.latest));
+      const first = Math.max(open + m.setup, minutes(m.earliest)),
+        last = Math.min(close - m.teardown, minutes(m.latest));
       const all = [];
-      for (let at = open; at + m.duration <= close; at += STEP) {
+      for (let at = open + m.setup; at + m.duration + m.teardown <= close; at += STEP) {
+        if (fixed && at !== minutes(fixed.start)) continue;
         for (const { room } of fit) {
-          const slot = { index, room, start: at, end: at + m.duration };
+          const slot = {
+            index, room, start: at, end: at + m.duration,
+            roomStart: at - m.setup, roomEnd: at + m.duration + m.teardown,
+          };
           all.push(slot);
           if (at >= first && slot.end <= last) options.push(slot);
         }
+      }
+      if (fixed && !options.length) {
+        return { index, options, issue: { kind: all.length ? 'fixedWindow' : 'fixedHours' } };
       }
       return { index, options, all, available: Math.max(0, last - first) };
     });
 
     const queue = plans
-      .filter((p) => p.options.length)
+      .filter((p) => p.options.length && !meetings[p.index].fixed)
       .sort((a, b) => a.options.length - b.options.length || a.index - b.index);
     const overlaps = (a, b) => a.start < b.end && b.start < a.end;
-    const conflict = (a, b) => overlaps(a, b) && (a.room === b.room || shared[a.index][b.index].length);
+    const conflict = (a, b) =>
+      (a.room === b.room && a.roomStart < b.roomEnd && b.roomStart < a.roomEnd) ||
+      (overlaps(a, b) && shared[a.index][b.index].length > 0);
+    // Fixed bookings take precedence in input order. Never backtrack over them.
     const active = [];
+    for (const p of plans) {
+      if (!meetings[p.index].fixed || !p.options.length) continue;
+      const slot = p.options[0];
+      if (!active.some((other) => conflict(slot, other))) active.push(slot);
+    }
     let best = [],
       checks = 0,
       nodes = 0,
@@ -213,14 +264,15 @@
         continue;
       }
       const slot = p.options.find(free) || p.options[0];
-      const other = best.find((b) => conflict(slot, b));
+      const other = best.find((b) => meetings[b.index].fixed && conflict(slot, b)) ||
+        best.find((b) => conflict(slot, b));
       if (!other) {
         waiting.push({ index: p.index, kind: 'limit', alternative: slot });
       } else {
-        const people = shared[p.index][other.index];
+        const people = overlaps(slot, other) ? shared[p.index][other.index] : [];
         waiting.push({
           index: p.index,
-          kind: people.length ? 'people' : 'room',
+          kind: people.length ? 'people' : overlaps(slot, other) ? 'room' : 'buffer',
           slot,
           other,
           people,
@@ -237,6 +289,18 @@
       m = meetings[issue.index];
     const { kind, max, room, missing, available, people, slot, other, alternative } = issue;
     const range = (s) => clock(s.start) + '–' + clock(s.end);
+    if (kind === 'fixedHours') return t(
+      '含布置和撤场后超出开放时段，请检查固定开场或开放时间。',
+      'The fixed session including setup and teardown exceeds opening hours.'
+    );
+    if (kind === 'fixedWindow') return t(
+      '固定场次超出会议时间窗，请调整开场或时间窗。',
+      'The fixed session falls outside its meeting window. Check the fixed start or window.'
+    );
+    if (kind === 'capacity' && m.fixed) return t(
+      '固定会议室' + m.fixed.room + '只有 ' + max + ' 座，需 ' + m.size + ' 座。',
+      'Fixed room ' + m.fixed.room + ' seats ' + max + '. Needs ' + m.size + '.'
+    );
     if (kind === 'capacity')
       return max
         ? t(
@@ -250,13 +314,17 @@
         rooms[room].name + ' needs ' + missing.join(', ') + '. Adding equipment rechecks availability.'
       );
     let reason;
-    if (kind === 'window')
+    if (kind === 'window' && !m.setup && !m.teardown)
       reason = t(
         '开放时段内只剩 ' + available + ' 分钟，需 ' + m.duration + ' 分钟。',
         'Only ' + available + ' min within opening hours. Needs ' + m.duration + ' min.'
       );
+    if (kind === 'window' && (m.setup || m.teardown)) reason = t(
+      '预留布置和撤场后，时间窗内仅余 ' + available + ' 分钟，会议需 ' + m.duration + ' 分钟。',
+      'After setup and teardown, only ' + available + ' min fit the window. Needs ' + m.duration + ' min.'
+    );
     if (kind === 'limit') reason = t('已达到搜索上限。', 'Search limit reached.');
-    if (other) {
+    if (other && kind !== 'buffer') {
       const who = kind === 'people' ? people.join(t('、', ', ')) : rooms[slot.room].name;
       const title = meetings[other.index].title;
       reason = t(
@@ -264,6 +332,15 @@
         'At ' + range(slot) + ', ' + who + ' is booked for “' + title + '”.'
       );
     }
+    if (kind === 'buffer') {
+      const hold = (s) => clock(s.roomStart) + '–' + clock(s.roomEnd);
+      const title = meetings[other.index].title;
+      reason = t(
+        '算上布置和撤场，' + rooms[slot.room].name + '需占用 ' + hold(slot) + '，与「' + title + '」的 ' + hold(other) + ' 重叠。',
+        'Room use ' + hold(slot) + ' including setup and teardown overlaps “' + title + '” at ' + hold(other) + '.'
+      );
+    }
+    if (m.fixed) return reason + t('请修改或解除固定。', ' Edit or release the fixed booking.');
     if (alternative)
       return reason + t('可改到 ', ' Try ') + range(alternative) + ' · ' + rooms[alternative.room].name;
     return (
@@ -281,6 +358,9 @@
         ? ['日期', '会议', '会议室', '开始', '结束', '人数', '设备', '参会人', '未排入原因']
         : ['Date', 'Meeting', 'Room', 'Start', 'End', 'Size', 'Equipment', 'People', 'Reason if unscheduled'],
     ];
+    rows[0].push(...(zh
+      ? ['布置分钟', '撤场分钟', '场地占用开始', '场地占用结束', '固定会议室', '固定开场']
+      : ['Setup min', 'Teardown min', 'Room from', 'Room until', 'Fixed room', 'Fixed start']));
     for (const x of [...result.bookings, ...result.waiting]) {
       const m = scene.meetings[x.index];
       const where = x.kind ? ['', '', ''] : [scene.rooms[x.room].name, clock(x.start), clock(x.end)];
@@ -292,6 +372,12 @@
         m.equipment.join(', '),
         m.people.join(', '),
         x.kind ? explain(scene, x, lang) : '',
+        m.setup ?? 0,
+        m.teardown ?? 0,
+        x.kind ? '' : clock(x.roomStart),
+        x.kind ? '' : clock(x.roomEnd),
+        m.fixed?.room || '',
+        m.fixed?.start || '',
       ]);
     }
     function quote(value) {
@@ -348,5 +434,5 @@
     lines.push('END:VCALENDAR');
     return lines.map(fold).join('\r\n') + '\r\n';
   }
-  return { STEP, MAX_CHECKS, MAX_NODES, clock, minutes, validate, schedule, explain, csv, ics };
+  return { STEP, MAX_CHECKS, MAX_NODES, clock, minutes, validate, openScene, schedule, explain, csv, ics };
 });

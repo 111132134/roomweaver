@@ -1,8 +1,8 @@
 (function () {
   'use strict';
-  const { validate, schedule, explain, csv, ics, clock, minutes, STEP } = RoomWeaver;
+  const { openScene, schedule, explain, csv, ics, clock, minutes, STEP } = RoomWeaver;
   let lang = 'zh',
-    scene = validate(exampleDay),
+    scene = openScene(exampleDay),
     result = schedule(scene);
   let list = false,
     dirty = false,
@@ -16,6 +16,7 @@
     return node;
   }
   const paths = {
+    lock: 'M5 10h14v11H5zM8 10V7a4 4 0 1 1 8 0v3m-4 4v3',
     calendar: 'M3 6h18v15H3zM3 11h18M8 3v5m8-5v5',
     plus: 'M12 4v16M4 12h16',
     save: 'M12 3v12m-5-5 5 5 5-5M4 15v6h16v-6',
@@ -61,16 +62,12 @@
     a.click();
     a.remove();
     setTimeout(() => URL.revokeObjectURL(url), 30000);
-    if (type === 'json') {
-      dirty = false;
-      status();
-    }
     $('notice').textContent = t('已请求下载，请检查下载目录。', 'Download requested. Check your downloads.');
   }
 
   function status() {
     const state = dirty
-      ? t('有修改，请保存 JSON', 'Changes pending · save JSON')
+      ? t('有修改，请确认 JSON 已保存', 'Edited · check your saved JSON')
       : sample
         ? t('示例日程', 'Sample day')
         : t('本地日程', 'Local day');
@@ -84,7 +81,7 @@
           'Replans on apply · No browser storage · ICS uses local time'
         )
       ),
-      button('clear', t('清空日程', 'Clear day'), () => {
+      button('clear', t('清空会议和场地', 'Clear meetings and rooms'), () => {
         if (
           confirm(
             t(
@@ -165,6 +162,11 @@
     $('notice').textContent = '';
     $('grid').hidden = list;
     $('table').hidden = !list;
+    $('legend').replaceChildren(
+      icon('lock'), t('固定场地和开场', 'Fixed room and start'),
+      el('span', 'stripe'), t('布置与撤场', 'Setup and teardown')
+    );
+    $('legend').hidden = list || !scene.meetings.some((m) => m.fixed || m.setup || m.teardown);
     if (list) drawTable();
     else drawGrid();
     drawIssues();
@@ -173,6 +175,9 @@
 
   const range = (s) => clock(s.start) + '–' + clock(s.end);
   const summary = (m) => m.size + t(' 人', ' people') + ' · ' + m.duration + t(' 分钟', ' min');
+  function roomUse(s) {
+    return t('场地占用 ', 'Room use ') + clock(s.roomStart) + '–' + clock(s.roomEnd);
+  }
   function drawGrid() {
     const start = minutes(scene.start),
       span = minutes(scene.end) - start;
@@ -212,12 +217,27 @@
       for (const s of result.bookings.filter((x) => x.room === i)) {
         const m = scene.meetings[s.index];
         const b = button('event' + s.index, '', () => edit('meetings', s.index), '', 'event');
-        b.title = [m.title, range(s), summary(m), room.name, ...m.people, ...m.equipment].join(' · ');
+        b.title = [
+          m.title, range(s), summary(m), room.name, roomUse(s),
+          ...(m.fixed ? [t('固定', 'Fixed')] : []), ...m.people, ...m.equipment,
+        ].join(' · ');
+        const buffer = (from, to, phase) => {
+          if (from === to) return;
+          const mark = el('span', 'stripe buffer');
+          mark.style.left = (100 * (from - start)) / span + '%';
+          mark.style.width = (100 * (to - from)) / span + '%';
+          mark.title = [m.title, phase, clock(from) + '–' + clock(to)].join(' · ');
+          lane.append(mark);
+        };
+        buffer(s.roomStart, s.start, t('布置', 'Setup'));
+        buffer(s.end, s.roomEnd, t('撤场', 'Teardown'));
         b.setAttribute('aria-label', b.title);
         b.style.left = (100 * (s.start - start)) / span + '%';
         b.style.width = (100 * m.duration) / span + '%';
         if (m.duration < 60 && span > 240) b.classList.add('short');
-        b.append(el('strong', '', m.title), el('span', '', range(s)));
+        const label = el('strong', '', m.title);
+        if (m.fixed) label.prepend(icon('lock'));
+        b.append(label, el('span', '', range(s)));
         lane.append(b);
       }
       board.append(roomButton, lane);
@@ -246,6 +266,10 @@
         ),
         icon('edit')
       );
+      if (m.fixed) b.firstChild.prepend(icon('lock'));
+      if (!s.kind && (m.setup || m.teardown)) {
+        b.children[4].append(el('small', 'hold', roomUse(s)));
+      }
       $('table').append(b);
     }
     if (!scene.meetings.length) $('table').append(el('p', 'empty', t('还没有会议。', 'No meetings yet.')));
@@ -273,6 +297,9 @@
       );
     }
     const types = {
+      buffer: t('转场冲突', 'Room buffer'),
+      fixedHours: t('场地未开放', 'Closed'),
+      fixedWindow: t('开场不符', 'Fixed time'),
       capacity: t('座位不足', 'Capacity'),
       equipment: t('缺少设备', 'Equipment'),
       people: t('人员冲突', 'Attendee'),
@@ -288,6 +315,10 @@
         el('strong', '', m.title),
         el('span', '', m.earliest + '–' + m.latest + ' · ' + summary(m))
       );
+      if (m.fixed) {
+        title.firstChild.prepend(icon('lock'));
+        title.append(el('span', 'unplaced', m.fixed.room + ' · ' + m.fixed.start));
+      }
       const kind = el('span', 'kind', types[issue.kind]);
       kind.prepend(icon('alert'));
       row.append(
@@ -301,7 +332,7 @@
   }
 
   function apply(data, imported = false) {
-    const next = validate(data, lang);
+    const next = openScene(data, lang);
     const scheduleNext = schedule(next, lang);
     scene = next;
     result = scheduleNext;
@@ -351,6 +382,7 @@
       );
     $('editor').onsubmit = (event) => {
       event.preventDefault();
+      if (submit.disabled) return;
       try {
         confirmAction();
       } catch (err) {
@@ -425,6 +457,29 @@
           timeField('latest', t('最晚结束', 'Latest end'), item.latest)
         )
       );
+      const booking = result.bookings.find((x) => x.index === index);
+      const fixedRoom = el('label', '', t('固定会议室', 'Fixed room'));
+      const select = el('select');
+      select.id = 'fixedRoom';
+      select.add(new Option(t('自动排程', 'Automatic'), ''));
+      for (const r of scene.rooms) select.add(new Option(r.name, r.name));
+      select.value = item.fixed?.room || '';
+      fixedRoom.append(select);
+      const startField = timeField('fixedStart', t('固定开场', 'Fixed start'),
+        item.fixed?.start || (booking ? clock(booking.start) : item.earliest));
+      const startInput = startField.querySelector('input');
+      select.onchange = () => { startInput.disabled = !select.value; };
+      select.onchange();
+      const bufferAttrs = { min: 0, max: 1425, step: STEP };
+      fields.push(
+        pair(
+          field('setup', t('布置（分钟）', 'Setup (min)'), item.setup ?? 0, 'number', bufferAttrs),
+          field('teardown', t('撤场（分钟）', 'Teardown (min)'), item.teardown ?? 0, 'number', bufferAttrs)
+        ),
+        pair(fixedRoom, startField),
+        el('p', '', t('布置和撤场只占用会议室。选择场地后，开场时刻也会固定。',
+          'Setup and teardown reserve only the room. Choosing a room also fixes the start time.'))
+      );
       const issue = result.waiting.find((x) => x.index === index);
       if (issue?.alternative) {
         const free = issue.alternative;
@@ -435,6 +490,7 @@
             () => {
               $('earliest').value = clock(free.start);
               $('latest').value = clock(free.end);
+              startInput.value = clock(free.start);
             },
             'clock'
           )
@@ -479,6 +535,9 @@
               title: value('title'),
               size: Number(value('size')),
               duration: Number(value('duration')),
+              setup: $('setup').valueAsNumber,
+              teardown: $('teardown').valueAsNumber,
+              fixed: value('fixedRoom') ? { room: value('fixedRoom'), start: value('fixedStart') } : null,
               earliest: value('earliest'),
               latest: value('latest'),
               people: entries('people'),
@@ -486,9 +545,21 @@
             };
         const next = scene[type].slice();
         next[adding ? next.length : index] = changed;
-        apply({ ...scene, [type]: next });
+        const data = { ...scene, [type]: next };
+        if (room && !adding && changed.name !== item.name) {
+          data.meetings = scene.meetings.map((m) => m.fixed?.room === item.name
+            ? { ...m, fixed: { ...m.fixed, room: changed.name } } : m);
+        }
+        apply(data);
       },
-      adding ? null : () => apply({ ...scene, [type]: scene[type].filter((_, i) => i !== index) })
+      adding ? null : () => {
+        if (room && scene.meetings.some((m) => m.fixed?.room === item.name)) {
+          $('error').textContent = t('有会议固定在此处，请先解除固定或改换会议室。',
+            'Release or move fixed bookings before removing this room.');
+          return;
+        }
+        apply({ ...scene, [type]: scene[type].filter((_, i) => i !== index) });
+      }
     );
   }
 
@@ -506,6 +577,11 @@
     const input = file.querySelector('input');
     const text = raw.querySelector('textarea');
     let loadedText = null;
+    text.oninput = () => {
+      input.value = '';
+      $('apply').disabled = false;
+      $('error').textContent = '';
+    };
     input.onchange = async () => {
       const selected = input.files[0];
       if (!selected) return;
@@ -513,15 +589,21 @@
       submit.disabled = text.disabled = input.disabled = true;
       try {
         if (selected.size > 1024 * 1024) throw new Error();
-        const content = await selected.text();
+        const content = new TextDecoder('utf-8', { fatal: true }).decode(await selected.arrayBuffer());
         if (!input.isConnected) return;
-        loadedText = text.value = content;
+        text.value = content;
+        loadedText = text.value;
+        submit.disabled = false;
         $('error').textContent = '';
       } catch {
+        loadedText = null;
         if (input.isConnected)
-          $('error').textContent = t('读取失败，文件须小于 1 MiB。', 'Could not read file. Limit 1 MiB.');
+          $('error').textContent = t(
+            '未读入新文件。请另选 1 MiB 以内的 UTF-8 文件，或手动修改下方原文。',
+            'File not loaded. Choose UTF-8 up to 1 MiB or edit the previous text below.'
+          );
       } finally {
-        submit.disabled = text.disabled = input.disabled = false;
+        text.disabled = input.disabled = false;
       }
     };
     dialog(
@@ -539,7 +621,7 @@
         ),
       ],
       () => {
-        if (text.value.length > 1024 * 1024) throw new Error(t('JSON 过长', 'JSON too large'));
+        if (new Blob([text.value]).size > 1024 * 1024) throw new Error(t('JSON 过长', 'JSON too large'));
         let data;
         try {
           data = JSON.parse(text.value);
@@ -552,6 +634,12 @@
       }
     );
   }
+  window.addEventListener('beforeunload', event => {
+    if (dirty) {
+      event.preventDefault();
+      event.returnValue = '';
+    }
+  });
   $('close').onclick = () => $('dialog').close();
   render();
 })();

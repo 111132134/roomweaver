@@ -34,6 +34,7 @@ strong {
 }
 button,
 input,
+select,
 textarea {
   font: inherit;
   color: inherit;
@@ -371,6 +372,48 @@ h1 button {
   --text: #7d4f25;
   --accent: #ddad72;
 }
+.stripe {
+  background: repeating-linear-gradient(135deg, #d9dfed 0 2px, #f5f7fb 2px 6px);
+  border-radius: 3px;
+}
+.buffer {
+  position: absolute;
+  top: 18px;
+  bottom: 18px;
+  border: 1px solid white;
+}
+#legend:not([hidden]) {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 10px 17px;
+  font-size: 12px;
+  color: var(--dim);
+  border-top: 1px solid var(--line);
+}
+#legend .stripe {
+  width: 23px;
+  height: 14px;
+  margin-left: 12px;
+}
+#legend .icon, strong .icon {
+  width: 14px;
+  height: 14px;
+  vertical-align: -2px;
+}
+.event strong .icon, .row strong .icon, .issue strong .icon {
+  display: inline;
+  margin-right: 4px;
+}
+.hold {
+  display: block;
+  color: var(--dim);
+  font-size: 12px;
+}
+input:disabled {
+  background: var(--paper);
+  color: var(--dim);
+}
 .event {
   position: absolute;
   top: 10px;
@@ -522,7 +565,8 @@ form {
 }
 #fields {
   display: grid;
-  gap: 13px;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
   padding-top: 14px;
 }
 label {
@@ -532,6 +576,7 @@ label {
   min-width: 0;
 }
 input,
+select,
 textarea {
   display: block;
   padding: 8px 10px;
@@ -544,6 +589,7 @@ textarea {
   width: 100%;
   background: white;
 }
+select:focus,
 input:focus,
 textarea:focus {
   outline: 2px solid var(--blue);
